@@ -1,3 +1,4 @@
+import os
 import time
 from dataclasses import dataclass, field
 from queue import Queue
@@ -13,6 +14,9 @@ from PyQt6.QtCore import QBuffer
 from sp2mp.screenshotter import ScreenShotter
 
 from enum import Enum
+
+from sp2mp.tunnel import Tunnel
+from sp2mp.crypt import aes_encrypt
 
 
 class EventProtocol(Enum):
@@ -41,12 +45,21 @@ class Broadcaster:
     _screenshot_thread: Thread
     _lock: Lock
     _fps: int
+    _key: bytes
+    _tunnel: Tunnel
+    _enable_crypt: bool
 
-    def __init__(self, hwnd: int, hosts: list[str], ports: list[int]) -> None:
+    def __init__(self, hwnd: int, hosts: list[str], ports: list[int], enable_crypt: bool, key: bytes = b"") -> None:
         self._hwnd = hwnd
         self._clients = [Client(host, port) for host, port in zip(hosts, ports)]
         self._lock = Lock()
         self._fps = 60
+        self._key = key
+        self._enable_crypt = enable_crypt
+        self._tunnel = Tunnel()
+
+        if self._enable_crypt and not self._key:
+            raise ValueError("Encryption enabled but no key provided.")
 
     def add_new_client(self, host: str, port: int, auto_broadcast: bool = False) -> None:
         client = Client(host, port)
@@ -55,7 +68,6 @@ class Broadcaster:
             self._begin_client_thread(client)
 
     def _begin_client_thread(self, client: Client) -> None:
-
         # Thread to send screenshots to the client.
         thread = Thread(target=self._send_screenshots, args=(client,))
         thread.daemon = True
@@ -110,7 +122,10 @@ class Broadcaster:
             buffer.open(QBuffer.OpenModeFlag.WriteOnly)
             screenshot.save(buffer, "JPG")
             data = buffer.data() + b"\n"  # Append newline to indicate end of image data
-            client.socket.sendall(data.data())
+            data = data.data()
+            if self._enable_crypt:
+                dtaa = aes_encrypt(self._key, data)
+            client.socket.sendall(data)
 
             # Close the buffer after sending, and mark the task as done.
             buffer.close()

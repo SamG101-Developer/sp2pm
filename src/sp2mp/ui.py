@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import pickle
 import socket
 from typing import Optional
@@ -12,7 +13,7 @@ import win32gui
 import win32process
 from PyQt6.QtCore import QSize, QTimer, Qt, pyqtSlot
 from PyQt6.QtGui import QImage, QKeyEvent, QKeySequence, QPixmap
-from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QLayoutItem, \
+from PyQt6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QLayoutItem, \
     QLineEdit, \
     QPushButton, \
     QScrollArea, \
@@ -33,6 +34,10 @@ class UI(QDialog):
     _current_app_selection_data: Optional[tuple[int, int, str, str]]
     _key_mapping_profiles: QVBoxLayout
     _client_bind_port: QLineEdit
+    _server_crypt_key_label: QLabel
+    _server_crypt_key: bytes
+    _server_enable_crypt: QCheckBox
+    _client_crypt_key: QLineEdit
 
     _current_key_mapping_name: QLabel
     _current_key_mapping: dict[int, int]
@@ -47,6 +52,8 @@ class UI(QDialog):
         self._app_scan_timer = QTimer(timeout=self._scan_apps, singleShot=False)
         self._current_key_mapping = {}
         self._is_broadcasting = False
+        self._broadcaster = None
+        self._server_crypt_key = os.urandom(32)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -95,6 +102,11 @@ class UI(QDialog):
         self._key_mapping_profiles = QVBoxLayout()
         self._key_mapping_profiles.setAlignment(Qt.AlignmentFlag.AlignTop)
 
+        self._server_crypt_key_label = QLabel(f"Crypt Key: {self._server_crypt_key.hex()}")
+        self._server_crypt_key_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._server_crypt_key_label.setWordWrap(True)
+        self._server_enable_crypt = QCheckBox("Enable Encryption")
+
         self._current_key_mapping_name = QLabel("Current Key Mapping: <span style='color: red; font-weight: bold;'>None</span>")
         key_mapping_frame.layout().addWidget(self._current_key_mapping_name)
         key_mapping_frame.layout().addWidget(create_profile_button)
@@ -114,8 +126,14 @@ class UI(QDialog):
         my_ip_label = QLabel(f"My IP Address: {socket.gethostbyname(socket.gethostname())}")
         confirm_bind_button = QPushButton("Bind", clicked=self._start_receiving)
 
+        client_crypt_key_label = QLabel("Crypt Key:")
+        self._client_crypt_key = QLineEdit()
+        self._client_crypt_key.setPlaceholderText("Enter crypt key in hex format")
+
         client_bind_frame.layout().addWidget(my_ip_label)
         client_bind_frame.layout().addWidget(self._client_bind_port)
+        client_bind_frame.layout().addWidget(client_crypt_key_label)
+        client_bind_frame.layout().addWidget(self._client_crypt_key)
         client_bind_frame.layout().addWidget(confirm_bind_button)
 
         # Server layout.
@@ -123,6 +141,8 @@ class UI(QDialog):
         server_layout.addWidget(app_selection_frame)
         server_layout.addWidget(network_settings_frame)
         server_layout.addWidget(key_mapping_frame)
+        server_layout.addWidget(self._server_crypt_key_label)
+        server_layout.addWidget(self._server_enable_crypt)
         server_layout.addWidget(QPushButton("Broadcast", clicked=self._start_broadcasting))
 
         # Client layout.
@@ -139,7 +159,8 @@ class UI(QDialog):
     def _start_broadcasting(self) -> None:
         # Setup if not broadcasting yet.
         if not self._is_broadcasting:
-            self._broadcaster = Broadcaster(self._current_app_selection_data[0], [], [])
+            self._broadcaster = Broadcaster(self._current_app_selection_data[0], [], [], self._server_enable_crypt.isEnabled(), self._server_crypt_key)
+            self._server_crypt_key_label.setText(self._broadcaster._key.hex())
 
             for client in self._client_addresses.layout().findChildren(QHBoxLayout):
                 address = client.itemAt(0).widget().text()
@@ -156,7 +177,8 @@ class UI(QDialog):
         self._broadcaster.broadcast()
 
     def _start_receiving(self) -> None:
-        self._receiver = Receiver(int(self._client_bind_port.text()))
+        possible_key = bytes.fromhex(self._client_crypt_key.text())
+        self._receiver = Receiver(int(self._client_bind_port.text()), bool(possible_key), possible_key)
         self._receiver.data_received.connect(self._receiver_widget.show_image)
         self._receiver_widget.showMaximized()
         self._receiver_widget._receiver = self._receiver
